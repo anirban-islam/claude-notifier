@@ -1,4 +1,4 @@
-<<<<<<< HEAD
+
 # Claude Code Notifier
 
 Claude Code stops and waits for you — for a permission decision, for an answer, or because it
@@ -64,59 +64,7 @@ the right project. A session in a folder no window has open still notifies, in a
 | `claudeNotifier.cooldownMs` | `1500` | Collapse repeats of the same event from the same project |
 | `claudeNotifier.port` | `0` | Advanced: pin a port instead of choosing one automatically |
 
-## How it works
 
-Claude Code fires hooks on events like `Notification`, `Stop` and `StopFailure`. The extension
-registers a `command` hook with `"async": true` that runs a bundled Node script; the script POSTs the
-event to the matching window's loopback listener and exits silently.
-
-An `async` command hook is used rather than the simpler `http` hook type on purpose. A failed HTTP
-hook is a non-blocking error, which Claude Code prints to the transcript as a `hook error` notice —
-so with VS Code closed you would see one on every permission prompt and every turn. An `async`
-command hook reports nothing, so the notifier is invisible when it is not running.
-
-Requests are accepted only on `127.0.0.1`, must carry a per-window secret that never leaves your
-machine, and anything carrying browser fetch-metadata headers is refused outright.
-
-The extension has **no runtime dependencies** and no native modules.
-
-## Troubleshooting
-
-Run **Claude Notifier: Show Log** — it records the port, the hook state, and warnings such as
-another notification hook competing on the same events.
-
-**No notifications at all.** Check the status bar item: `$(bell-slash)` means the hook is not
-installed, and `$(warning)` means it is installed but broken — most often pointing at a hook script
-that is no longer on disk, which the log names. **Claude Notifier: Install or Repair Hook** fixes
-both. Confirm `node --version` works in a fresh terminal. In Claude Code, `/hooks` shows what is
-registered.
-
-Note that notifications are suppressed while the VS Code window is focused, since the prompt is
-already on screen — switch to another app to see one, turn off
-`claudeNotifier.suppressWhenFocused`, or use **Send Test Notification**, which ignores every filter.
-
-**Duplicate notifications.** Another notifier is hooked on the same events. The log names the
-overlapping events; remove the other hook from `~/.claude/settings.json`.
-
-**Nothing on Linux.** The OS banner uses `notify-send`, from `libnotify-bin`.
-
-**Uninstalling** removes the hook from your Claude Code settings automatically, so no project is left
-running a hook script that has been deleted along with the extension. **Claude Notifier: Remove Hook**
-does the same thing without uninstalling. If the entries ever do survive — a settings file that cannot
-be written, or an extension folder deleted by hand — they are inert rather than dangerous: the script
-is gone, and an `async` hook whose command fails reports nothing.
-
-## Publishing your own build
-
-```sh
-npm install
-npm run package:vsix        # produces claude-notifier-<version>.vsix
-npm run publish:marketplace # needs a publisher ID and an Azure DevOps PAT
-```
-
-The `publisher` field in `package.json` must match a publisher ID you own at
-[marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage), and publishing
-needs a Personal Access Token with the **Marketplace → Manage** scope.
 
 ## License
 
