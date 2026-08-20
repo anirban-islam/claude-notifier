@@ -1,0 +1,186 @@
+{
+  "name": "claude-notifier",
+  "displayName": "Claude Code Notifier",
+  "description": "Desktop and in-editor notifications when Claude Code needs your permission, is waiting on you, or finishes a turn — in every project, with no per-project setup.",
+  "version": "1.0.1",
+  "publisher": "RahatUjJaman",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "notification",
+    "toast",
+    "agent",
+    "ai",
+    "hooks",
+    "permission",
+    "reminder"
+  ],
+  "galleryBanner": {
+    "color": "#1f1b17",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RahatUjJaman/claude-notifier.git"
+  },
+  "bugs": {
+    "url": "https://github.com/RahatUjJaman/claude-notifier/issues"
+  },
+  "homepage": "https://github.com/RahatUjJaman/claude-notifier#readme",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "claude-notifier.setup",
+        "title": "Install or Repair Hook",
+        "category": "Claude Notifier"
+      },
+      {
+        "command": "claude-notifier.removeHook",
+        "title": "Remove Hook",
+        "category": "Claude Notifier"
+      },
+      {
+        "command": "claude-notifier.test",
+        "title": "Send Test Notification",
+        "category": "Claude Notifier"
+      },
+      {
+        "command": "claude-notifier.newTerminal",
+        "title": "New Claude Code Terminal",
+        "category": "Claude Notifier"
+      },
+      {
+        "command": "claude-notifier.showMenu",
+        "title": "Show Menu",
+        "category": "Claude Notifier"
+      },
+      {
+        "command": "claude-notifier.showLog",
+        "title": "Show Log",
+        "category": "Claude Notifier"
+      }
+    ],
+    "configuration": {
+      "title": "Claude Notifier",
+      "properties": {
+        "claudeNotifier.manageHook": {
+          "type": "boolean",
+          "default": true,
+          "order": 1,
+          "markdownDescription": "Keep the notification hook in `~/.claude/settings.json` installed and up to date automatically. Turn this off to manage the hook yourself."
+        },
+        "claudeNotifier.notify.permission": {
+          "type": "boolean",
+          "default": true,
+          "order": 2,
+          "description": "Notify when Claude Code asks for permission to use a tool."
+        },
+        "claudeNotifier.notify.waiting": {
+          "type": "boolean",
+          "default": true,
+          "order": 3,
+          "description": "Notify when Claude Code is idle waiting for your input, or an agent needs an answer."
+        },
+        "claudeNotifier.notify.finished": {
+          "type": "boolean",
+          "default": true,
+          "order": 4,
+          "description": "Notify when Claude Code finishes responding."
+        },
+        "claudeNotifier.notify.failure": {
+          "type": "boolean",
+          "default": true,
+          "order": 5,
+          "description": "Notify when a turn ends early because of a rate limit, an overload, or an authentication error."
+        },
+        "claudeNotifier.suppressWhenFocused": {
+          "type": "boolean",
+          "default": true,
+          "order": 6,
+          "description": "Skip notifications while this VS Code window has focus, since you can already see the prompt."
+        },
+        "claudeNotifier.osNotifications": {
+          "type": "boolean",
+          "default": true,
+          "order": 7,
+          "description": "Show a native OS notification banner, visible even when VS Code is not focused."
+        },
+        "claudeNotifier.editorNotifications": {
+          "type": "boolean",
+          "default": true,
+          "order": 8,
+          "description": "Also show an in-editor toast with a Focus Terminal button."
+        },
+        "claudeNotifier.showStatusBarItem": {
+          "type": "boolean",
+          "default": true,
+          "order": 9,
+          "description": "Show the Claude Notifier status bar item."
+        },
+        "claudeNotifier.cooldownMs": {
+          "type": "number",
+          "default": 1500,
+          "order": 10,
+          "description": "Ignore further events of the same kind from the same project for this many milliseconds, so one prompt cannot produce a burst of notifications."
+        },
+        "claudeNotifier.port": {
+          "type": "number",
+          "default": 0,
+          "order": 11,
+          "markdownDescription": "Advanced. Loopback port this window listens on. `0` lets the operating system pick a free port, which is what allows several VS Code windows to listen at the same time. Only pin a port if you intend to write your own hook."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build:icon && npm run package",
+    "vscode:uninstall": "node ./dist/uninstall.js",
+    "build:icon": "node images/icon-source/generate.js",
+    "compile": "webpack",
+    "watch": "webpack --watch",
+    "package": "webpack --mode production --devtool hidden-source-map",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "lint": "eslint src",
+    "test": "vscode-test",
+    "package:vsix": "vsce package",
+    "publish:marketplace": "vsce publish"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.0.0",
+    "@vscode/vsce": "^3.6.0",
+    "eslint": "^10.5.0",
+    "ts-loader": "^9.6.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.61.1",
+    "webpack": "^5.107.2",
+    "webpack-cli": "^7.0.3"
+  },
+  "overrides": {
+    "diff": "^8.0.4",
+    "serialize-javascript": "^7.0.6"
+  }
+}

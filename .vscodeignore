@@ -1,0 +1,26 @@
+# Source and build tooling — only dist/ ships.
+.vscode/**
+.vscode-test/**
+.vscode-test.mjs
+src/**
+out/**
+tsconfig.json
+webpack.config.js
+eslint.config.mjs
+node_modules/**
+package-lock.json
+**/*.ts
+**/*.map
+**/*.vsix
+
+# Development notes and local agent config.
+.claude/**
+vsc-extension-quickstart.md
+images/icon-source/**
+
+# dist/extension.js is the extension host bundle; dist/hook.js is the Claude Code hook script,
+# which is copied into global storage at activation; dist/uninstall.js is what VS Code runs on
+# uninstall to take the hook back out of Claude Code's settings. All three must ship.
+!dist/extension.js
+!dist/hook.js
+!dist/uninstall.js
