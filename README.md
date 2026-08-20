@@ -25,6 +25,8 @@ By default notifications are **skipped while the VS Code window has focus**, sin
 see the prompt. Turn off `claudeNotifier.suppressWhenFocused` if you want them regardless.
 
 ## Setup
+<img width="1868" height="560" alt="image_a3f94811" src="https://github.com/user-attachments/assets/2f1de5f4-3019-4a09-a57c-493b2891cfb5" />
+
 
 1. Install the extension.
 2. Accept the prompt on first launch, or run **Claude Notifier: Install or Repair Hook** from the
