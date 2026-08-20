@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Claude Code Notifier
 
 Claude Code stops and waits for you — for a permission decision, for an answer, or because it
@@ -120,3 +121,6 @@ needs a Personal Access Token with the **Marketplace → Manage** scope.
 ## License
 
 MIT
+=======
+# claude-notifier
+>>>>>>> ed77eab7fb615f6fd0bdb3a797cd419be14af066
