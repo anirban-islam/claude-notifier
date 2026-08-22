@@ -1,4 +1,3 @@
-
 # Claude Code Notifier
 
 Claude Code stops and waits for you — for a permission decision, for an answer, or because it
@@ -66,11 +65,39 @@ the right project. A session in a folder no window has open still notifies, in a
 | `claudeNotifier.cooldownMs` | `1500` | Collapse repeats of the same event from the same project |
 | `claudeNotifier.port` | `0` | Advanced: pin a port instead of choosing one automatically |
 
+## Contribution Overview
 
+| Area | What contributors work on | Typical tasks |
+| --- | --- | --- |
+| Hook management | Keeps Claude Code configured for notifications | install, repair, remove hook logic |
+| Notification delivery | Shows OS and editor alerts at the right times | permission, waiting, finished, failure events |
+| Auto-accept safety | Filters which tools can be approved automatically | allow-lists, deny regex validation, expiry logic |
+| Terminal targeting | Connects events to the correct VS Code window | workspace matching and focus terminal behavior |
+| Quality and release | Keeps the extension reliable and publishable | tests, linting, packaging, versioning |
+
+```mermaid
+flowchart LR
+    A[Contributor] --> B[Open issue or feature request]
+    B --> C[Implement change]
+    C --> D[Run tests and lint]
+    D --> E{Checks pass?}
+    E -- No --> F[Fix issues]
+    F --> D
+    E -- Yes --> G[Open pull request]
+    G --> H[Review and merge]
+    H --> I[Release to users]
+```
+
+## Contributing
+
+Contributions are welcome. If you want to help:
+
+1. Open an issue for a bug or feature idea.
+2. Create a branch for your change.
+3. Keep the extension behavior focused and safe.
+4. Run the project checks before opening a PR.
+5. Share a clear summary of what changed and why.
 
 ## License
 
 MIT
-=======
-# claude-notifier
->>>>>>> ed77eab7fb615f6fd0bdb3a797cd419be14af066

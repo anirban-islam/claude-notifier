@@ -2,7 +2,7 @@
   "name": "claude-code-notifier",
   "displayName": "Claude Code Notifier",
   "description": "Desktop and in-editor notifications when Claude Code needs your permission, is waiting on you, or finishes a turn — in every project, with no per-project setup.",
-  "version": "1.1.0",
+  "version": "0.0.2",
   "publisher": "RahatUjJaman",
   "author": "Anirban islam",
   "license": "MIT",
