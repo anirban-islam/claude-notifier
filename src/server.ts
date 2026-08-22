@@ -27,7 +27,25 @@ export interface NotifyServerOptions {
     /** Required in the X-Claude-Notifier-Token header. */
     token: () => string;
     onNotify: (request: NotifyRequest) => void;
+    /** Answers an auto-approve query. Omitted means "never approve". */
+    onDecide?: (request: DecideRequest) => Decision;
     log: Logger;
+}
+
+/** A pending tool call the auto-approve hook is asking about. */
+export interface DecideRequest {
+    /** Tool awaiting a decision, e.g. Bash or Edit. */
+    toolName?: string;
+    /** The tool's arguments, as Claude Code sent them — the command, file path, and so on. */
+    toolInput: Record<string, unknown>;
+    cwd?: string;
+    sessionId?: string;
+}
+
+export interface Decision {
+    allow: boolean;
+    /** Why, for the log and for `permissionDecisionReason`. Always populated. */
+    reason: string;
 }
 
 export interface NotifyServer {
@@ -133,6 +151,38 @@ export function parseHookPayload(raw: string, category: Category | ''): NotifyRe
     };
 }
 
+/** True when `url` is the auto-approve query route. */
+export function isDecideRoute(url: string | undefined): boolean {
+    return /^\/decide\/?$/.test(url ?? '');
+}
+
+/** Pulls the fields the approval policy needs out of a PreToolUse payload. */
+export function parseDecidePayload(raw: string): DecideRequest {
+    let body: Record<string, unknown> = {};
+    if (raw.trim()) {
+        try {
+            const parsed: unknown = JSON.parse(raw);
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                body = parsed as Record<string, unknown>;
+            }
+        } catch {
+            // An unreadable payload is one the policy cannot vet, so it simply will not match an
+            // allowed tool and the request is refused.
+        }
+    }
+
+    const input = body.tool_input;
+    return {
+        toolName: asString(body.tool_name),
+        toolInput:
+            typeof input === 'object' && input !== null && !Array.isArray(input)
+                ? (input as Record<string, unknown>)
+                : {},
+        cwd: asString(body.cwd),
+        sessionId: asString(body.session_id)
+    };
+}
+
 function bind(server: http.Server, port: number): Promise<number> {
     return new Promise((resolve, reject) => {
         const onError = (err: NodeJS.ErrnoException) => {
@@ -156,8 +206,10 @@ function bind(server: http.Server, port: number): Promise<number> {
  */
 export async function createNotifyServer(options: NotifyServerOptions): Promise<NotifyServer> {
     const server = http.createServer((req, res) => {
-        const category = req.method === 'POST' ? parseCategory(req.url) : undefined;
-        if (category === undefined) {
+        const isPost = req.method === 'POST';
+        const decide = isPost && isDecideRoute(req.url);
+        const category = isPost && !decide ? parseCategory(req.url) : undefined;
+        if (!decide && category === undefined) {
             res.writeHead(404).end();
             return;
         }
@@ -177,7 +229,21 @@ export async function createNotifyServer(options: NotifyServerOptions): Promise<
 
         readBody(req)
             .then(raw => {
-                options.onNotify(parseHookPayload(raw, category));
+                if (decide) {
+                    // Unlike /notify, this route has to answer: the hook process turns the body into
+                    // the permission decision it prints on stdout.
+                    const decision: Decision = options.onDecide
+                        ? options.onDecide(parseDecidePayload(raw))
+                        : { allow: false, reason: 'auto-accept is not configured in this window' };
+                    const payload = Buffer.from(JSON.stringify(decision), 'utf8');
+                    res.writeHead(200, {
+                        'Content-Type': 'application/json',
+                        'Content-Length': payload.length
+                    }).end(payload);
+                    return;
+                }
+
+                options.onNotify(parseHookPayload(raw, category ?? ''));
                 // 204 with no body, deliberately. Claude Code validates a 2xx JSON body against the
                 // hook output schema and reports a mismatch as a non-blocking error; an empty body
                 // is the documented "success, no output" response.

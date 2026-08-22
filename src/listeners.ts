@@ -14,6 +14,13 @@ export interface ListenerEntry {
     token: string;
     /** Absolute workspace folder paths open in this window, used to match the session's cwd. */
     folders: string[];
+    /**
+     * Whether this window currently has auto-accept armed. Published because the hook entries live in
+     * one shared settings file while the toggle is per-window: a window must not prune the blocking
+     * `PreToolUse` entry that a *different* window is still relying on. Optional, so entries written
+     * by an older version of the extension stay valid.
+     */
+    autoAccept?: boolean;
     /** Heartbeat, epoch ms. Entries older than STALE_MS are only tried as a last resort. */
     updatedAt: number;
 }
@@ -78,7 +85,19 @@ function isEntry(value: unknown): value is ListenerEntry {
         typeof record.token === 'string' &&
         Array.isArray(record.folders) &&
         record.folders.every(folder => typeof folder === 'string') &&
+        (record.autoAccept === undefined || typeof record.autoAccept === 'boolean') &&
         typeof record.updatedAt === 'number'
+    );
+}
+
+/**
+ * True when any *other* live window has auto-accept armed. Used to decide whether the shared
+ * `PreToolUse` entry has to stay in Claude Code's settings even though this window is disarmed.
+ * Stale entries do not count: a window killed while armed must not keep the hook installed forever.
+ */
+export function othersArmed(entries: ListenerEntry[], selfId: string, now: number): boolean {
+    return entries.some(
+        entry => entry.id !== selfId && entry.autoAccept === true && now - entry.updatedAt <= STALE_MS
     );
 }
 

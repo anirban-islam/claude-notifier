@@ -1,5 +1,38 @@
 # Change Log
 
+## 1.1.0
+
+### Added
+
+- **Auto-accept mode**, off by default and armed per window with **Toggle Auto-Accept** — the same
+  shape as Claude Code's own shift+tab auto-accept. While armed, Claude Code's permission prompts are
+  answered for you and never appear; the status bar turns amber and counts what has been approved, so
+  the mode is never invisible. Arming asks for confirmation the first time, and auto-accept never
+  survives a window reload.
+- `claudeNotifier.autoAccept.deny` — case-insensitive patterns that veto an automatic approval,
+  matched against the tool name, the shell command, and the whole argument object. The defaults cover
+  changes that cannot be undone: forced deletion, force pushes, hard resets, `git clean`, publishing,
+  dropping tables, piping a download into a shell, disk and power commands. Anything matching is left
+  for you to answer yourself.
+- `claudeNotifier.autoAccept.tools` — which tools may be approved, `*` by default. Narrow it to keep
+  approving edits automatically while still being asked about commands.
+- `claudeNotifier.autoAccept.expireMinutes` — disarm again automatically after a set time.
+
+### Notes
+
+- **Approval is refused unless a live, armed window says otherwise.** The hook's presence grants
+  nothing by itself: it asks the VS Code window that owns the project, and a closed window, a timeout,
+  an unreadable payload, a call naming no tool, or an invalid pattern in the deny list all leave you at
+  the ordinary prompt. The hook prints nothing in those cases, which is Claude Code's "no decision" —
+  silence is never approval — and it always exits `0`, since a non-zero exit would *block* the call.
+- **The blocking hook entry is only installed while armed**, so a machine with the mode off never pays
+  a process spawn before a tool call. An entry left behind by a window that was killed while armed is
+  pruned on the next activation or heartbeat.
+- **This answers Claude Code's own permission prompts.** It cannot answer a `[y/N]` question printed by
+  a program *inside* a Bash call — git, npm, or an installer — because those never reach a hook.
+- Every automatic approval is written to the log with the command or path it covered. Since the prompt
+  it answers is never shown, that log is the only record it happened.
+
 ## 1.0.1
 
 ### Fixed

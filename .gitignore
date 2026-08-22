@@ -1,0 +1,16 @@
+# Dependencies — restored by `npm install` from package-lock.json
+node_modules/
+
+# TypeScript output from `npm run compile` (dist/ is tracked deliberately: package.json main points at it)
+out/
+
+# VS Code test harness: downloaded Electron build, caches, crash dumps
+.vscode-test/
+
+# Packaged extensions from `vsce package`
+*.vsix
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log

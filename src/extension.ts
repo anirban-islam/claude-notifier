@@ -3,20 +3,36 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
-import { createNotifyServer, NotifyRequest, NotifyServer } from './server';
+import { createNotifyServer, NotifyRequest, NotifyServer, DecideRequest, Decision } from './server';
 import { osNotify } from './notify';
 import { Category, HOOK_SCRIPT_NAME } from './hookConfig';
 import * as hookConfig from './hookConfig';
 import * as listeners from './listeners';
+import * as autoAccept from './autoAccept';
 
 /** Where onboarding state lives, so the first-run prompt is asked at most once. */
 const ONBOARDING_KEY = 'claudeNotifier.onboarding';
 type Onboarding = 'installed' | 'declined' | 'never';
 
+/** Set once the risk of unattended approval has been put to the user. */
+const AUTO_ACCEPT_CONSENT_KEY = 'claudeNotifier.autoAcceptConsent';
+
 let output: vscode.OutputChannel;
 let notifyServer: NotifyServer | undefined;
 let statusItem: vscode.StatusBarItem | undefined;
 let heartbeat: ReturnType<typeof setInterval> | undefined;
+let extensionContext: vscode.ExtensionContext | undefined;
+
+/**
+ * Whether this window is currently answering permission prompts on the user's behalf.
+ *
+ * Deliberately not persisted. A mode that approves tool calls unattended should start every window
+ * off, so a forgotten toggle cannot come back with the window that reloads.
+ */
+let autoAcceptArmed = false;
+let autoAcceptExpiry: ReturnType<typeof setTimeout> | undefined;
+/** Approvals granted since arming, shown in the status bar tooltip. */
+let autoAcceptCount = 0;
 
 /** Identifies this window's registry file for its lifetime. */
 const listenerId = crypto.randomUUID();
@@ -43,6 +59,14 @@ interface Config {
     showStatusBarItem: boolean;
     cooldownMs: number;
     enabled: Record<Category, boolean>;
+    autoAccept: {
+        /** Tool names that may be approved, or `*` for every tool. */
+        tools: string[];
+        /** Regular expressions that veto an approval, matched case-insensitively. */
+        deny: string[];
+        /** Minutes before arming lapses on its own. 0 disables the expiry. */
+        expireMinutes: number;
+    };
 }
 
 function readConfig(): Config {
@@ -60,6 +84,11 @@ function readConfig(): Config {
             waiting: config.get<boolean>('notify.waiting', true),
             finished: config.get<boolean>('notify.finished', true),
             failure: config.get<boolean>('notify.failure', true)
+        },
+        autoAccept: {
+            tools: config.get<string[]>('autoAccept.tools', ['*']),
+            deny: config.get<string[]>('autoAccept.deny', []),
+            expireMinutes: config.get<number>('autoAccept.expireMinutes', 0)
         }
     };
 }
@@ -181,6 +210,165 @@ function handleNotify(request: NotifyRequest, config: Config): void {
     }
 }
 
+// ----------------------------------------------------------------------------------- auto-accept
+
+/**
+ * Answering permission prompts is a different job from reporting them, and it fails in a different
+ * direction: a notification that does not arrive is an annoyance, while an approval that should not
+ * have been given can be unrecoverable. The decision itself therefore lives in `autoAccept.ts` as a
+ * pure function over plain data, so it can be tested directly; what belongs here is the window state
+ * wrapped around it — the armed flag, and the log that is the only record an approval ever happened.
+ */
+
+function decideAutoApprove(request: DecideRequest, config: Config): Decision {
+    return autoAccept.decide(request, {
+        armed: autoAcceptArmed,
+        tools: config.autoAccept.tools,
+        deny: config.autoAccept.deny
+    });
+}
+
+/**
+ * Decides and logs. The log is the only record that an approval happened at all — the prompt it
+ * answers is never shown — so every allowed call is written down with what it was going to run.
+ */
+function handleDecide(request: DecideRequest, config: Config): Decision {
+    const decision = decideAutoApprove(request, config);
+    const label = request.toolName ?? 'a tool';
+    const detail = summarize(autoAccept.describeCall(request), 160);
+
+    if (decision.allow) {
+        autoAcceptCount += 1;
+        log(`Auto-approved ${label}${detail ? `: ${detail}` : ''}`);
+        updateStatusItem();
+    } else if (autoAcceptArmed) {
+        // Only while armed: otherwise this would add a line for every tool call of every session.
+        log(`Refused to auto-approve ${label}${detail ? `: ${detail}` : ''} — ${decision.reason}`);
+    }
+    return decision;
+}
+
+/**
+ * True when the shared `PreToolUse` entry belongs in Claude Code's settings — which is whenever any
+ * live window wants it, not just this one. Without the peer check, opening a second window would
+ * prune the entry the first one is relying on.
+ */
+function autoApproveWanted(): boolean {
+    if (autoAcceptArmed) {
+        return true;
+    }
+    try {
+        return listeners.othersArmed(listeners.readListeners(storageDir), listenerId, Date.now());
+    } catch {
+        return false;
+    }
+}
+
+function hookOptions(): hookConfig.HookOptions {
+    return { autoApprove: autoApproveWanted() };
+}
+
+/** Asked once per machine, before the first unattended approval rather than after it. */
+async function confirmFirstArm(): Promise<boolean> {
+    const context = extensionContext;
+    if (!context || context.globalState.get<boolean>(AUTO_ACCEPT_CONSENT_KEY) === true) {
+        return true;
+    }
+
+    const choice = await vscode.window.showWarningMessage(
+        'Auto-accept answers Claude Code’s permission prompts for you, without showing them. ' +
+            'Calls matching claudeNotifier.autoAccept.deny are still refused, but everything else runs unattended.',
+        { modal: true },
+        'Arm Auto-Accept'
+    );
+    if (choice !== 'Arm Auto-Accept') {
+        return false;
+    }
+    await context.globalState.update(AUTO_ACCEPT_CONSENT_KEY, true);
+    return true;
+}
+
+function scheduleAutoAcceptExpiry(config: Config): void {
+    if (autoAcceptExpiry) {
+        clearTimeout(autoAcceptExpiry);
+        autoAcceptExpiry = undefined;
+    }
+    const minutes = config.autoAccept.expireMinutes;
+    if (!autoAcceptArmed || minutes <= 0) {
+        return;
+    }
+    autoAcceptExpiry = setTimeout(() => {
+        log(`Auto-accept expired after ${minutes} minute(s) and is now off.`);
+        void setAutoAccept(false);
+    }, minutes * 60_000);
+}
+
+/**
+ * Arms or disarms, and brings Claude Code's settings into line. Returns whether the state changed.
+ *
+ * The blocking `PreToolUse` entry is installed only while it is wanted, because it spawns `node`
+ * ahead of every tool call — a cost worth paying while the feature is in use and not otherwise.
+ */
+async function setAutoAccept(next: boolean): Promise<boolean> {
+    if (next === autoAcceptArmed) {
+        return false;
+    }
+    if (next && !(await confirmFirstArm())) {
+        return false;
+    }
+
+    const config = readConfig();
+    const previous = autoAcceptArmed;
+    autoAcceptArmed = next;
+    // Published before the settings edit so a peer window computing `autoApproveWanted` cannot
+    // observe the new hook entry while still believing nobody wants it.
+    publish();
+
+    if (config.manageHook) {
+        const result = hookConfig.installHook(scriptPath, hookOptions());
+        if (!result.ok) {
+            autoAcceptArmed = previous;
+            publish();
+            log(`Could not ${next ? 'arm' : 'disarm'} auto-accept: ${result.detail}`);
+            void vscode.window
+                .showErrorMessage(`Claude Notifier could not update Claude Code's settings: ${result.detail}`, 'Show Log')
+                .then(choice => {
+                    if (choice === 'Show Log') {
+                        output.show();
+                    }
+                });
+            updateStatusItem();
+            return false;
+        }
+        if (result.changed) {
+            log(result.detail);
+        }
+    } else if (next) {
+        void vscode.window
+            .showWarningMessage(
+                'Auto-accept is armed, but claudeNotifier.manageHook is off, so the PreToolUse hook was not added to ' +
+                    'your Claude Code settings. Nothing will be approved until that hook exists.',
+                'Show Log'
+            )
+            .then(choice => {
+                if (choice === 'Show Log') {
+                    output.show();
+                }
+            });
+    }
+
+    if (next) {
+        autoAcceptCount = 0;
+        log('Auto-accept armed.');
+    } else {
+        log(`Auto-accept off after approving ${autoAcceptCount} call(s).`);
+    }
+
+    scheduleAutoAcceptExpiry(config);
+    updateStatusItem();
+    return true;
+}
+
 // ------------------------------------------------------------------------------- listener registry
 
 function publish(): void {
@@ -193,6 +381,7 @@ function publish(): void {
             port: notifyServer.port,
             token,
             folders: workspaceFolderPaths(),
+            autoAccept: autoAcceptArmed,
             updatedAt: Date.now()
         });
     } catch (err) {
@@ -210,6 +399,7 @@ async function startListening(config: Config): Promise<void> {
             port: config.port,
             token: () => token,
             onNotify: request => handleNotify(request, readConfig()),
+            onDecide: request => handleDecide(request, readConfig()),
             log
         });
         publish();
@@ -263,7 +453,7 @@ function hasNode(): Promise<boolean> {
 /** Reports the current state of our entries in Claude Code's user settings. */
 function hookStatus(): hookConfig.HookStatus | 'error' {
     const read = hookConfig.readSettings();
-    return read.ok ? hookConfig.status(read.settings, scriptPath) : 'error';
+    return read.ok ? hookConfig.status(read.settings, scriptPath, hookOptions()) : 'error';
 }
 
 function reportDiagnostics(): void {
@@ -306,7 +496,7 @@ async function install(interactive: boolean): Promise<boolean> {
         return false;
     }
 
-    const result = hookConfig.installHook(scriptPath);
+    const result = hookConfig.installHook(scriptPath, hookOptions());
     log(result.ok ? result.detail : `Hook install failed: ${result.detail}`);
 
     if (!result.ok) {
@@ -363,6 +553,18 @@ function updateStatusItem(): void {
         return;
     }
 
+    // Armed auto-accept takes over the item, warning colour and all. It is a mode that acts on the
+    // user's behalf with no other visible trace, so while it is on it is the thing worth saying.
+    if (autoAcceptArmed) {
+        statusItem.text = '$(zap) Claude: Auto-Accept';
+        statusItem.tooltip =
+            `Claude Notifier is approving Claude Code's permission prompts automatically` +
+            `${autoAcceptCount > 0 ? ` — ${autoAcceptCount} so far` : ''}. Click for options.`;
+        statusItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+        return;
+    }
+    statusItem.backgroundColor = undefined;
+
     if (!notifyServer) {
         statusItem.text = '$(warning) Claude';
         statusItem.tooltip = 'Claude Notifier: the listener could not start. Click for options.';
@@ -390,6 +592,13 @@ function updateStatusItem(): void {
 async function showMenu(): Promise<void> {
     const state = hookStatus();
     const items: (vscode.QuickPickItem & { run: () => unknown })[] = [
+        {
+            label: autoAcceptArmed ? '$(circle-slash) Turn Off Auto-Accept' : '$(zap) Turn On Auto-Accept',
+            description: autoAcceptArmed
+                ? `Approving prompts automatically — ${autoAcceptCount} so far`
+                : 'Answer permission prompts automatically',
+            run: () => vscode.commands.executeCommand('claude-notifier.toggleAutoAccept')
+        },
         {
             label: '$(bell) Send Test Notification',
             description: 'Check that banners reach you',
@@ -432,6 +641,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     storageDir = context.globalStorageUri.fsPath;
     scriptPath = path.join(storageDir, HOOK_SCRIPT_NAME);
     hookSource = path.join(context.extensionUri.fsPath, 'dist', 'hook.js');
+    extensionContext = context;
     log(`Claude Notifier ${context.extension.packageJSON.version ?? ''} activated.`);
 
     const config = readConfig();
@@ -460,6 +670,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             syncHookScript();
             updateStatusItem();
         }
+        // Also how the blocking auto-approve entry gets cleaned up after a window that was armed when
+        // it was killed: once its registry entry goes stale, nobody wants the entry any more and this
+        // notices the mismatch and prunes it.
+        if (readConfig().manageHook && hookStatus() === 'stale') {
+            log('The installed hook no longer matches what this machine needs; repairing it.');
+            void install(false);
+        }
+        updateStatusItem();
     }, listeners.HEARTBEAT_MS);
     context.subscriptions.push({ dispose: () => clearInterval(heartbeat) });
 
@@ -548,6 +766,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             terminal.sendText('claude');
         }),
 
+        vscode.commands.registerCommand('claude-notifier.toggleAutoAccept', async () => {
+            const target = !autoAcceptArmed;
+            if (!(await setAutoAccept(target))) {
+                return;
+            }
+            if (target) {
+                const config = readConfig();
+                const limits: string[] = [];
+                if (!config.autoAccept.tools.includes('*')) {
+                    limits.push(config.autoAccept.tools.join(', '));
+                }
+                if (config.autoAccept.expireMinutes > 0) {
+                    limits.push(`off again in ${config.autoAccept.expireMinutes} min`);
+                }
+                void vscode.window.showInformationMessage(
+                    `Claude Code permission prompts will be approved automatically${limits.length ? ` (${limits.join('; ')})` : ''}.`
+                );
+            } else {
+                void vscode.window.showInformationMessage('Auto-accept is off; Claude Code will ask you again.');
+            }
+        }),
+
         vscode.commands.registerCommand('claude-notifier.showMenu', showMenu),
         vscode.commands.registerCommand('claude-notifier.showLog', () => output.show())
     );
@@ -571,6 +811,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     await install(false);
                 }
             }
+            if (event.affectsConfiguration('claudeNotifier.autoAccept.expireMinutes')) {
+                scheduleAutoAcceptExpiry(readConfig());
+            }
         }),
 
         // The registry routes by workspace folder, so adding or removing one has to be republished.
@@ -581,7 +824,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export function deactivate(): void {
+    // Disarm first, so the blocking PreToolUse entry does not outlive the window that asked for it.
+    // A window that is killed outright never gets here — which is what the disarmed-at-activation
+    // check and the heartbeat repair cover instead.
+    const wasArmed = autoAcceptArmed;
+    autoAcceptArmed = false;
+    if (autoAcceptExpiry) {
+        clearTimeout(autoAcceptExpiry);
+        autoAcceptExpiry = undefined;
+    }
+
     stopListening();
+
+    if (wasArmed) {
+        try {
+            if (readConfig().manageHook) {
+                // `hookOptions` now sees no entry of its own, so the hook survives only if a peer
+                // window is still armed.
+                hookConfig.installHook(scriptPath, hookOptions());
+            }
+        } catch {
+            // There is nothing to report to at shutdown, and both self-healing paths cover it.
+        }
+    }
+
     if (heartbeat) {
         clearInterval(heartbeat);
     }

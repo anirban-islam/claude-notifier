@@ -17,11 +17,27 @@ export const HOOK_SCRIPT_NAME = 'claude-notifier-hook.js';
 /** The four kinds of event the extension notifies about. */
 export type Category = 'permission' | 'waiting' | 'finished' | 'failure';
 
+/**
+ * Argv token for the auto-approve hook. Deliberately not a `Category`: it answers a permission
+ * request instead of notifying about one, and travels a different route on the listener.
+ */
+export const AUTO_APPROVE_ARG = 'autoApprove';
+
+/** What the hook script is passed as `argv[2]`, which is how one script serves both jobs. */
+export type HookArg = Category | typeof AUTO_APPROVE_ARG;
+
 interface HookSpec {
     event: string;
     /** Tested against the event's own type field; omitted means every occurrence of the event. */
     matcher?: string;
-    category: Category;
+    arg: HookArg;
+    /**
+     * Background hooks cannot contribute a permission decision — Claude Code does not wait for them
+     * — so the auto-approve entry is the one hook of ours that has to block. Defaults to true.
+     */
+    async?: boolean;
+    /** Seconds. A hook that hits its timeout is cancelled and renders no decision. */
+    timeout?: number;
 }
 
 /**
@@ -31,16 +47,50 @@ interface HookSpec {
  * fires when Claude Code actually asks.
  */
 export const HOOK_SPECS: readonly HookSpec[] = [
-    { event: 'Notification', matcher: 'permission_prompt', category: 'permission' },
+    { event: 'Notification', matcher: 'permission_prompt', arg: 'permission' },
     {
         event: 'Notification',
         matcher: 'idle_prompt|agent_needs_input|elicitation_dialog|elicitation_url_dialog',
-        category: 'waiting'
+        arg: 'waiting'
     },
-    { event: 'Notification', matcher: 'agent_completed', category: 'finished' },
-    { event: 'Stop', category: 'finished' },
-    { event: 'StopFailure', category: 'failure' }
+    { event: 'Notification', matcher: 'agent_completed', arg: 'finished' },
+    { event: 'Stop', arg: 'finished' },
+    { event: 'StopFailure', arg: 'failure' }
 ];
+
+/**
+ * The auto-approve entry, installed only while auto-accept is armed.
+ *
+ * Two things make it unlike every other hook here. It is synchronous, because `async` hooks run in
+ * the background and so cannot answer a permission request. And it is installed on demand rather
+ * than always: a blocking `PreToolUse` hook spawns `node` before *every* tool call, and paying that
+ * on a machine where the feature is switched off would slow down all of Claude Code for nothing.
+ *
+ * Installing on demand is only viable because Claude Code watches its settings file and picks hook
+ * edits up mid-session — arming does not require restarting Claude.
+ *
+ * `matcher: '*'` fires on every tool. Which tools are actually approved is decided at runtime by
+ * the extension, so narrowing the allow-list never has to rewrite Claude Code's settings.
+ */
+export const AUTO_APPROVE_SPEC: HookSpec = {
+    event: 'PreToolUse',
+    matcher: '*',
+    arg: AUTO_APPROVE_ARG,
+    async: false,
+    // Well under the 10s used elsewhere: this one is in the critical path of every tool call, and a
+    // timeout renders no decision, which lands the user back at the ordinary prompt.
+    timeout: 5
+};
+
+export interface HookOptions {
+    /** Include the blocking auto-approve entry. */
+    autoApprove?: boolean;
+}
+
+/** The entries that should be in the settings file for a given state of the feature toggle. */
+export function hookSpecs(options: HookOptions = {}): readonly HookSpec[] {
+    return options.autoApprove ? [...HOOK_SPECS, AUTO_APPROVE_SPEC] : HOOK_SPECS;
+}
 
 type Settings = Record<string, unknown>;
 
@@ -106,10 +156,10 @@ export function writeSettings(settings: Settings): void {
     fs.renameSync(temp, target);
 }
 
-export function hookCommand(scriptPath: string, category: Category): string {
+export function hookCommand(scriptPath: string, arg: HookArg): string {
     // Quoted for spaces in the storage path. Backslashes are literal inside double quotes in both
     // cmd and sh, so one string works on every platform.
-    return `node "${scriptPath}" ${category}`;
+    return `node "${scriptPath}" ${arg}`;
 }
 
 function isOurHook(hook: unknown): boolean {
@@ -236,19 +286,22 @@ function pruneOurHooks(settings: Settings): number {
  * Adds our entries alongside anything already configured. Claude Code merges hooks additively across
  * settings levels and deduplicates identical handlers, so appending is safe.
  */
-function addOurHooks(settings: Settings, scriptPath: string): void {
+function addOurHooks(settings: Settings, scriptPath: string, options: HookOptions): void {
     const hooks = hooksBlock(settings);
 
-    for (const spec of HOOK_SPECS) {
-        const groups = asArray(hooks[spec.event]);
+    for (const spec of hookSpecs(options)) {
         const handler: Record<string, unknown> = {
             type: 'command',
-            command: hookCommand(scriptPath, spec.category),
-            // The reason this is a command hook at all: async runs in the background and, unlike an
-            // http hook that cannot connect, reports nothing to the user when the listener is down.
-            async: true,
-            timeout: 10
+            command: hookCommand(scriptPath, spec.arg),
+            timeout: spec.timeout ?? 10
         };
+        // The reason the notification entries are command hooks at all: async runs in the background
+        // and, unlike an http hook that cannot connect, reports nothing to the user when the listener
+        // is down. The auto-approve entry sets this false, because a decision has to block.
+        if (spec.async !== false) {
+            handler.async = true;
+        }
+        const groups = asArray(hooks[spec.event]);
         const group: Record<string, unknown> = spec.matcher
             ? { matcher: spec.matcher, hooks: [handler] }
             : { hooks: [handler] };
@@ -266,20 +319,20 @@ export interface ApplyResult {
     changed: boolean;
 }
 
-/** Installs, repairs or re-points the hook so it matches `scriptPath` exactly. */
-export function installHook(scriptPath: string): ApplyResult {
+/** Installs, repairs or re-points the hook so it matches `scriptPath` and `options` exactly. */
+export function installHook(scriptPath: string, options: HookOptions = {}): ApplyResult {
     const read = readSettings();
     if (!read.ok) {
         return { ok: false, detail: read.error, changed: false };
     }
 
-    if (status(read.settings, scriptPath) === 'current') {
+    if (status(read.settings, scriptPath, options) === 'current') {
         return { ok: true, detail: 'Hook already up to date.', changed: false };
     }
 
     const settings = read.settings;
     const removed = pruneOurHooks(settings);
-    addOurHooks(settings, scriptPath);
+    addOurHooks(settings, scriptPath, options);
 
     try {
         writeSettings(settings);
@@ -290,7 +343,7 @@ export function installHook(scriptPath: string): ApplyResult {
     const verb = removed > 0 ? 'Repaired' : 'Installed';
     return {
         ok: true,
-        detail: `${verb} ${HOOK_SPECS.length} hook entries in ${settingsPath()}.`,
+        detail: `${verb} ${hookSpecs(options).length} hook entries in ${settingsPath()}.`,
         changed: true
     };
 }
@@ -319,16 +372,20 @@ export type HookStatus = 'current' | 'stale' | 'missing';
 
 /**
  * `current` when exactly our expected entries are present, `stale` when entries of ours exist but
- * point elsewhere or no longer cover every event — which is what an extension update or a hand-edit
- * looks like — and `missing` when there are none.
+ * point elsewhere or no longer cover every event — which is what an extension update, a hand-edit or
+ * a change to the auto-accept toggle looks like — and `missing` when there are none.
+ *
+ * Because `options` decides how many entries are expected, a window that starts up disarmed reports
+ * a leftover auto-approve entry as `stale`, and the ordinary repair path prunes it. That is what
+ * stops a crash while armed from leaving a blocking hook behind.
  */
-export function status(settings: Settings, scriptPath: string): HookStatus {
+export function status(settings: Settings, scriptPath: string, options: HookOptions = {}): HookStatus {
     const expected = new Set(
-        HOOK_SPECS.map(spec =>
+        hookSpecs(options).map(spec =>
             entryKey({
                 event: spec.event,
                 matcher: spec.matcher ?? '',
-                command: hookCommand(scriptPath, spec.category)
+                command: hookCommand(scriptPath, spec.arg)
             })
         )
     );

@@ -2,7 +2,7 @@
   "name": "claude-notifier",
   "displayName": "Claude Code Notifier",
   "description": "Desktop and in-editor notifications when Claude Code needs your permission, is waiting on you, or finishes a turn — in every project, with no per-project setup.",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "RahatUjJaman",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -68,6 +68,11 @@
         "category": "Claude Notifier"
       },
       {
+        "command": "claude-notifier.toggleAutoAccept",
+        "title": "Toggle Auto-Accept",
+        "category": "Claude Notifier"
+      },
+      {
         "command": "claude-notifier.showMenu",
         "title": "Show Menu",
         "category": "Claude Notifier"
@@ -111,40 +116,82 @@
           "order": 5,
           "description": "Notify when a turn ends early because of a rate limit, an overload, or an authentication error."
         },
+        "claudeNotifier.autoAccept.tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "*"
+          ],
+          "order": 6,
+          "markdownDescription": "Which tools auto-accept may approve while it is armed. `*` means every tool. Narrow it to specific tool names — for example `Edit`, `Write`, `Read`, `Bash` — to keep approving edits automatically while still being asked about commands. Changing this takes effect immediately and never rewrites your Claude Code settings."
+        },
+        "claudeNotifier.autoAccept.deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "\\brm\\s+-[a-zA-Z]*[rRfF]",
+            "\\bgit\\s+push\\b[^\\n]*(--force\\b|\\s-f\\b)",
+            "\\bgit\\s+reset\\s+--hard\\b",
+            "\\bgit\\s+clean\\b[^\\n]*-[a-zA-Z]*[fd]",
+            "\\bgit\\s+branch\\b[^\\n]*\\s-D\\b",
+            "\\b(shutdown|reboot|halt|poweroff)\\b",
+            "\\b(mkfs|fdisk|diskpart)\\b",
+            "\\bdd\\s+if=",
+            "\\b(npm|pnpm|yarn)\\s+publish\\b",
+            "\\bvsce\\s+publish\\b",
+            "\\bDROP\\s+(TABLE|DATABASE|SCHEMA)\\b",
+            "\\bTRUNCATE\\s+TABLE\\b",
+            "\\b(curl|wget)\\b[^\\n]*\\|\\s*(ba|z|fi)?sh\\b",
+            "\\bgh\\s+(repo|release|secret)\\s+delete\\b",
+            "\\bRemove-Item\\b[^\\n]*-Recurse"
+          ],
+          "order": 7,
+          "markdownDescription": "Case-insensitive regular expressions that veto an automatic approval, matched against the tool name, the shell command, and the whole argument object. Anything matching is left for you to answer yourself. The defaults cover changes that cannot be undone — forced deletion, force pushes, hard resets, publishing, dropping tables, piping a download into a shell. Set to `[]` to approve everything while armed. If a pattern here is not a valid regular expression, nothing is approved at all until it is fixed."
+        },
+        "claudeNotifier.autoAccept.expireMinutes": {
+          "type": "number",
+          "default": 0,
+          "order": 8,
+          "markdownDescription": "Turn auto-accept off again automatically this many minutes after it is armed. `0` leaves it on until you turn it off or close the window. Auto-accept never survives a window reload in either case."
+        },
         "claudeNotifier.suppressWhenFocused": {
           "type": "boolean",
           "default": true,
-          "order": 6,
+          "order": 9,
           "description": "Skip notifications while this VS Code window has focus, since you can already see the prompt."
         },
         "claudeNotifier.osNotifications": {
           "type": "boolean",
           "default": true,
-          "order": 7,
+          "order": 10,
           "description": "Show a native OS notification banner, visible even when VS Code is not focused."
         },
         "claudeNotifier.editorNotifications": {
           "type": "boolean",
           "default": true,
-          "order": 8,
+          "order": 11,
           "description": "Also show an in-editor toast with a Focus Terminal button."
         },
         "claudeNotifier.showStatusBarItem": {
           "type": "boolean",
           "default": true,
-          "order": 9,
+          "order": 12,
           "description": "Show the Claude Notifier status bar item."
         },
         "claudeNotifier.cooldownMs": {
           "type": "number",
           "default": 1500,
-          "order": 10,
+          "order": 13,
           "description": "Ignore further events of the same kind from the same project for this many milliseconds, so one prompt cannot produce a burst of notifications."
         },
         "claudeNotifier.port": {
           "type": "number",
           "default": 0,
-          "order": 11,
+          "order": 14,
           "markdownDescription": "Advanced. Loopback port this window listens on. `0` lets the operating system pick a free port, which is what allows several VS Code windows to listen at the same time. Only pin a port if you intend to write your own hook."
         }
       }
